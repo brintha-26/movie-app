@@ -1,62 +1,42 @@
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import jwt, JWTError
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+from app.database import get_db
+from app.utils.jwt import verify_token
 
-from app.utils.jwt import SECRET_KEY, ALGORITHM
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
 
-# 🔐 token extraction from header
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
+def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    payload = verify_token(token)
+    if payload is None:
+        raise credentials_exception
+    username = payload.get("sub")
+    if username is None:
+        raise credentials_exception
 
+    result = db.execute(
+        text("SELECT * FROM users WHERE username = :username AND is_active = 1"),
+        {"username": username}
+    ).fetchone()
+    if result is None:
+        raise credentials_exception
+    return result
 
-# ✅ STEP 1: VERIFY TOKEN (USER LOGIN CHECK)
-def verify_token(token: str = Depends(oauth2_scheme)):
+def get_current_active_user(current_user=Depends(get_current_user)):
+    if not current_user.is_active:
+        raise HTTPException(status_code=400, detail="Inactive user")
+    return current_user
 
-    try:
-        payload = jwt.decode(
-            token,
-            SECRET_KEY,
-            algorithms=[ALGORITHM]
-        )
-
-        # 🔴 safety check (IMPORTANT)
-        if not payload:
-            raise HTTPException(
-                status_code=401,
-                detail="Invalid token"
-            )
-
-        return payload
-
-    except JWTError:
+def require_admin(current_user=Depends(get_current_user)):
+    if current_user.role != "admin":
         raise HTTPException(
-            status_code=401,
-            detail="Token expired or invalid"
-        )
-
-
-# ✅ STEP 2: ADMIN CHECK
-def admin_required(user_data: dict = Depends(verify_token)):
-
-    role = user_data.get("role")
-
-    if role != "admin":
-        raise HTTPException(
-            status_code=403,
+            status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin access required"
         )
-
-    return user_data
-
-
-# (OPTIONAL) USER CHECK
-def user_required(user_data: dict = Depends(verify_token)):
-
-    role = user_data.get("role")
-
-    if role not in ["user", "admin"]:
-        raise HTTPException(
-            status_code=403,
-            detail="User access required"
-        )
-
-    return user_data
+    return current_user
